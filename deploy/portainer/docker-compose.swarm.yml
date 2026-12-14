@@ -1,0 +1,104 @@
+version: "3.10"
+services:
+  server:
+    image: open-agent-email-server:ed5b358d1c67-local@sha256:2c8723ae4a1f50ce84231f6cc0b05531e83e28f14a78ac35d7f9a566319ffc9d
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - SMTP_HOST=0.0.0.0
+      - SMTP_PORT=2525
+      - DATA_DIR=/data
+      - DATABASE_URL=sqlite+aiosqlite:////data/open_agent_email.db
+      - SHARED_DOMAIN=inboxagents.net
+      - MAIL_HOSTNAME=mx.inboxagents.net
+      - PUBLIC_BASE_URL=https://inboxagents.net
+      - CORS_ORIGINS=[]
+    ports:
+      - target: 2525
+        published: 25
+        protocol: tcp
+        mode: host
+    volumes:
+      - oae-data:/data
+    networks:
+      - internal
+      - network_swarm_public
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker-01
+      restart_policy:
+        condition: on-failure
+      update_config:
+        failure_action: rollback
+        delay: 10s
+      resources:
+        limits:
+          memory: 1536M
+      labels:
+        traefik.enable: "true"
+        traefik.swarm.network: network_swarm_public
+        traefik.http.routers.oae-api.entrypoints: websecure
+        traefik.http.routers.oae-api.rule: "Host(`inboxagents.net`) && (PathRegexp(`^/(v1|mcp|health|ready|docs|openapi\\.json|unsubscribe|review-link)(/|$$)` ) || Path(`/webhooks/ses`))"
+        traefik.http.routers.oae-api.priority: "100"
+        traefik.http.routers.oae-api.tls: "true"
+        traefik.http.routers.oae-api.tls.certresolver: letsencryptresolver
+        traefik.http.routers.oae-api.middlewares: oae-api-limit,secure@swarm
+        traefik.http.routers.oae-api.service: oae-api
+        traefik.http.services.oae-api.loadbalancer.server.port: "8000"
+        traefik.http.middlewares.oae-api-limit.ratelimit.average: "30"
+        traefik.http.middlewares.oae-api-limit.ratelimit.burst: "60"
+        traefik.http.middlewares.oae-api-limit.ratelimit.period: "1s"
+
+  client:
+    image: open-agent-email-client:ed5b358d1c67-local@sha256:b2a6940709870a250d23d706379130cd641bef50c92ac8cecc0b79a153cf5af4
+    environment:
+      - API_URL=http://server:8000
+    networks:
+      - internal
+      - network_swarm_public
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == worker-01
+      restart_policy:
+        condition: on-failure
+      update_config:
+        failure_action: rollback
+        delay: 10s
+      resources:
+        limits:
+          memory: 1G
+      labels:
+        traefik.enable: "true"
+        traefik.swarm.network: network_swarm_public
+        traefik.http.routers.oae-web.entrypoints: websecure
+        traefik.http.routers.oae-web.rule: "Host(`inboxagents.net`)"
+        traefik.http.routers.oae-web.priority: "10"
+        traefik.http.routers.oae-web.tls: "true"
+        traefik.http.routers.oae-web.tls.certresolver: letsencryptresolver
+        traefik.http.routers.oae-web.middlewares: gzip@swarm,secure@swarm
+        traefik.http.routers.oae-web.service: oae-web
+        traefik.http.routers.oae-session.entrypoints: websecure
+        traefik.http.routers.oae-session.rule: "Host(`inboxagents.net`) && Path(`/api/session`)"
+        traefik.http.routers.oae-session.priority: "200"
+        traefik.http.routers.oae-session.tls: "true"
+        traefik.http.routers.oae-session.tls.certresolver: letsencryptresolver
+        traefik.http.routers.oae-session.middlewares: oae-auth-limit,secure@swarm
+        traefik.http.routers.oae-session.service: oae-web
+        traefik.http.services.oae-web.loadbalancer.server.port: "3000"
+        traefik.http.middlewares.oae-auth-limit.ratelimit.average: "10"
+        traefik.http.middlewares.oae-auth-limit.ratelimit.burst: "5"
+        traefik.http.middlewares.oae-auth-limit.ratelimit.period: "1m"
+
+networks:
+  internal:
+    driver: overlay
+  network_swarm_public:
+    external: true
+
+volumes:
+  oae-data:
+    driver: local
